@@ -34,6 +34,8 @@
   6. Colours: change the values under THEME at the top of the <style> block.
   7. Required questions: requireAll:true makes every question required.
      Add optional:true to any question you want to make optional.
+  8b. Personal links: requireCode:true means the form only opens through a
+      personal link from the Access Codes tab (see apps-script.gs), once per student.
   8. The Brototype logo is built into this file (BRAND_LOGO in the script).
      To use a different logo, set logoUrl.
   9. If submitting fails, the message shows an error code:
@@ -44,6 +46,8 @@
        ACCESS  → the link answered, but not with this feedback script
                  (old deployment, or access not set to "Anyone")
        SEND    → the link check passed but sending the answers failed
+       NOT_SAVED → personal link: the script did not accept the answer
+                 (code missing from the Access Codes tab, wrong form, or old script)
      When testing on localhost, the message also explains what to check.
   ============================================================
 -->
@@ -208,6 +212,12 @@
   .thanks-mark svg{width:34px;height:34px}
   .thanks p{margin:0;color:var(--muted);font-size:16px}
 
+  /* ---------- Personal-link messages ---------- */
+  .gate .sheet{text-align:center;padding:46px 32px 50px}
+  .gate-mark{width:72px;height:72px;margin:0 auto 20px;border-radius:4px;background:var(--black);display:grid;place-items:center;color:#fff;font-weight:900;font-size:34px}
+  .gate-mark.wait{background:var(--paper);color:var(--muted);font-size:22px}
+  .gate p{margin:0;color:var(--muted);font-size:16px}
+
   /* ---------- Tooltip ---------- */
   .tip{position:fixed;z-index:50;pointer-events:none;background:var(--black);color:var(--white);font-size:13px;font-weight:600;
        padding:6px 11px;border-radius:4px;white-space:nowrap;opacity:0;transform:translate(-50%,-100%) translateY(-4px);transition:opacity .12s,transform .12s}
@@ -266,6 +276,10 @@
     </div>
   </form>
 
+  <section class="gate" id="gate" aria-live="polite" hidden>
+    <div class="sheet"><div class="gate-mark" id="gateMark"></div><p id="gateText"></p></div>
+  </section>
+
   <section class="thanks" id="done" aria-live="polite">
     <div class="sheet">
       <div class="thanks-mark"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="#FFFFFF" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
@@ -293,6 +307,7 @@ const CONFIG = {
   logoUrl:   '',          // e.g. 'https://yoursite.com/logo.png'
   scriptUrl: 'https://script.google.com/macros/s/AKfycbyuVgfHX3Qu4fVmI0z8lZTJBgVbzFyTzWK5PC17cSkA9RXJ5SCNfeIXEgi2bgMk9vVE/exec',          // paste your Apps Script Web App URL here
   requireAll: true,       // every question must be answered (add optional:true to a question to skip it)
+  requireCode: true,      // only open through a personal link (…?batch=FDE-01&id=K7Q2X9); each link works once
   doneText:  'Your feedback goes straight to the {org} team and helps us improve the experience for every batch.',
 
   pages: [
@@ -686,6 +701,10 @@ async function submitForm(){
       const body = new URLSearchParams({ payload: JSON.stringify(entries), website: form.elements.website.value });
       try { await fetch(url, { method:'POST', mode:'no-cors', body }); }
       catch (e) { console.error('Sending failed:', e); throw new Error('SEND'); }
+      if (CONFIG.requireCode) {                          // personal link: confirm it was saved
+        const st = await codeStatus(params.id).catch(() => 'unknown');
+        if (st === 'valid') throw new Error('NOT_SAVED');
+      }
     }
     form.style.display = 'none';
     document.getElementById('bar').style.display = 'none';
@@ -701,7 +720,7 @@ async function submitForm(){
     window.scrollTo({ top: 0 });
   } catch (err) {
     console.error(err);
-    const code = ['URL','NETWORK','BLOCKED','ACCESS','SEND'].includes(err.message) ? err.message : 'UNKNOWN';
+    const code = ['URL','NETWORK','BLOCKED','ACCESS','SEND','NOT_SAVED'].includes(err.message) ? err.message : 'UNKNOWN';
     formError.textContent = code === 'NETWORK'
       ? "You're offline. Connect to the internet and submit again."
       : `Your feedback couldn't be sent. Please try again in a moment. (Error code: ${code})`;
@@ -712,6 +731,7 @@ async function submitForm(){
       BLOCKED: 'This page cannot reach the script link. Compare scriptUrl with the link that works in incognito, and turn off ad blockers / VPN for this page.',
       ACCESS:  'The link answered but not with the feedback script. Check it is the current deployment and access is "Anyone".',
       SEND:    'The check passed but sending failed. Try again; if it repeats, disable browser extensions.',
+      NOT_SAVED: 'The script did not accept this answer. Check the code is in the Access Codes tab with the right form, and that the script was redeployed as a new version.',
       UNKNOWN: 'Open the browser console (F12) to see details.'
     }[code] || '');
     formError.dataset.kind = 'send';
@@ -764,7 +784,51 @@ document.addEventListener('focusin', e => {
 document.addEventListener('focusout', hideTip);
 window.addEventListener('scroll', hideTip, { passive:true });
 
-show(0);
+/* ---------- Personal links: one response per student ---------- */
+const GATE = {
+  checking: ['…', 'Checking your link', 'One moment while we check your personal link.'],
+  invalid:  ['!', "This link isn't valid", 'Please use the personal feedback link shared with you.'],
+  used:     ['✓', 'Already submitted', "You've already shared your feedback. Thank you!"],
+  error:    ['!', "We couldn't check your link", 'Please check your internet connection and refresh this page.']
+};
+function gate(kind){
+  const [mark, title, text] = GATE[kind];
+  form.style.display = 'none';
+  document.getElementById('bar').style.display = 'none';
+  stepsEl.style.display = 'none';
+  const g = document.getElementById('gate'); g.hidden = false;
+  const m = document.getElementById('gateMark'); m.textContent = mark; m.classList.toggle('wait', kind === 'checking');
+  document.getElementById('gateText').textContent = text;
+  document.getElementById('secTag').textContent = kind === 'used' ? '✓' : '!';
+  document.getElementById('secKicker').textContent = 'Personal feedback link';
+  document.getElementById('secTitle').textContent = title;
+  document.getElementById('secIntro').textContent = '';
+}
+function ungate(){
+  document.getElementById('gate').hidden = true;
+  form.style.display = '';
+  document.getElementById('bar').style.display = '';
+  stepsEl.style.display = '';
+  show(0);
+}
+async function codeStatus(code){
+  const url = `${CONFIG.scriptUrl.trim()}?check=${encodeURIComponent(code)}&form=${encodeURIComponent(CONFIG.group)}`;
+  const d = JSON.parse(await (await fetch(url, { cache:'no-store' })).text());
+  return d.status;
+}
+async function start(){
+  show(0);
+  if (!CONFIG.requireCode) return;
+  const code = String(params.id || '').trim();
+  if (!code) return gate('invalid');
+  if (!CONFIG.scriptUrl) return;                 // demo mode: no script to check against
+  gate('checking');
+  try {
+    const st = await codeStatus(code);
+    if (st === 'valid') ungate(); else gate(st === 'used' ? 'used' : 'invalid');
+  } catch (e) { console.error(e); gate('error'); }
+}
+start();
 </script>
 </body>
 </html>
